@@ -21,6 +21,72 @@ const validateApiKey = (req, res, next) => {
   next();
 };
 
+// Scoped cookie used so multi-file HTML previews served from
+// `/api/file-tree/projects/:projectId/preview/*` can load relative sub-resources
+// (CSS, JS, JSON, images) without embedding a JWT in every asset URL.
+const PREVIEW_COOKIE_NAME = 'cloudcli_preview_token';
+const PREVIEW_TOKEN_SCOPE = 'file-preview';
+const PREVIEW_COOKIE_MAX_AGE_SECONDS = 2 * 60 * 60;
+const FILE_PREVIEW_PATH_PATTERN = /^\/api\/file-tree\/projects\/[^/]+\/preview(?:\/|$)/;
+
+const isFilePreviewRequest = (req) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return false;
+  }
+  const requestPath = (req.originalUrl || `${req.baseUrl || ''}${req.path || ''}`).split('?')[0];
+  return FILE_PREVIEW_PATH_PATTERN.test(requestPath);
+};
+
+const readCookieValue = (cookieHeader, name) => {
+  if (typeof cookieHeader !== 'string' || !cookieHeader) {
+    return null;
+  }
+  const prefix = `${name}=`;
+  for (const part of cookieHeader.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      const rawValue = trimmed.slice(prefix.length);
+      try {
+        return decodeURIComponent(rawValue);
+      } catch {
+        return rawValue;
+      }
+    }
+  }
+  return null;
+};
+
+const generatePreviewToken = (user) => {
+  return jwt.sign(
+    {
+      userId: user.id,
+      username: user.username,
+      scope: PREVIEW_TOKEN_SCOPE,
+    },
+    JWT_SECRET,
+    { expiresIn: `${PREVIEW_COOKIE_MAX_AGE_SECONDS}s` },
+  );
+};
+
+const buildPreviewCookieHeader = (req, token) => {
+  const isSecure = Boolean(
+    req.secure
+    || (typeof req.headers['x-forwarded-proto'] === 'string'
+      && req.headers['x-forwarded-proto'].split(',')[0].trim() === 'https'),
+  );
+  const segments = [
+    `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/api/file-tree/projects',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${PREVIEW_COOKIE_MAX_AGE_SECONDS}`,
+  ];
+  if (isSecure) {
+    segments.push('Secure');
+  }
+  return segments.join('; ');
+};
+
 // JWT authentication middleware
 const authenticateToken = async (req, res, next) => {
   // Platform mode:  use single database user
@@ -38,13 +104,24 @@ const authenticateToken = async (req, res, next) => {
     }
   }
 
+  const previewRequest = isFilePreviewRequest(req);
+
   // Normal OSS JWT validation
   const authHeader = req.headers['authorization'];
   let token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
 
   // Also check query param for SSE endpoints (EventSource can't set headers)
+  // and initial HTML preview navigations.
+  let authenticatedViaQueryToken = false;
   if (!token && req.query.token) {
     token = req.query.token;
+    authenticatedViaQueryToken = true;
+  }
+
+  // Only read-only file preview requests accept the scoped preview cookie so
+  // relative HTML assets authenticate without granting API-wide cookie auth.
+  if (!token && previewRequest) {
+    token = readCookieValue(req.headers['cookie'], PREVIEW_COOKIE_NAME);
   }
 
   if (!token) {
@@ -58,6 +135,14 @@ const authenticateToken = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
 
+    if (decoded.scope === PREVIEW_TOKEN_SCOPE && !previewRequest) {
+      res.setHeader('X-Auth-Error', 'invalid-token');
+      return res.status(401).json({
+        error: 'Invalid token scope',
+        code: 'AUTH_TOKEN_INVALID',
+      });
+    }
+
     // Verify user still exists and is active
     const user = userDb.getUserById(decoded.userId);
     if (!user) {
@@ -68,8 +153,14 @@ const authenticateToken = async (req, res, next) => {
       });
     }
 
+    // Mint a scoped HttpOnly cookie on initial `?token=` preview navigations so
+    // all relative sub-resources (./app.js, ./style.css, ./data.json) load.
+    if (previewRequest && authenticatedViaQueryToken && decoded.scope !== PREVIEW_TOKEN_SCOPE) {
+      res.setHeader('Set-Cookie', buildPreviewCookieHeader(req, generatePreviewToken(user)));
+    }
+
     // Auto-refresh: if token is past halfway through its lifetime, issue a new one
-    if (decoded.exp && decoded.iat) {
+    if (decoded.scope !== PREVIEW_TOKEN_SCOPE && decoded.exp && decoded.iat) {
       const now = Math.floor(Date.now() / 1000);
       const halfLife = (decoded.exp - decoded.iat) / 2;
       if (now > decoded.iat + halfLife) {

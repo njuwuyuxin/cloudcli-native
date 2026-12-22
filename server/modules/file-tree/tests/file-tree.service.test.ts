@@ -15,7 +15,13 @@ import type {
   FileTreeServices,
   FileTreeStats,
 } from '@/shared/types.js';
-import { AppError, resolveReadOnlyRootPath, validateWorkspacePath } from '@/shared/utils.js';
+import {
+  AppError,
+  isPathWithinRoot,
+  resolveReadOnlyRootPath,
+  stripFileUrlScheme,
+  validateWorkspacePath,
+} from '@/shared/utils.js';
 
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 
@@ -573,5 +579,38 @@ test('a file in another folder of the workspace can be read, but never written t
   } finally {
     await fsPromises.rm(workspaceRoot, { recursive: true, force: true });
     await fsPromises.rm(outsideDirectory, { recursive: true, force: true });
+  }
+});
+
+test('stripFileUrlScheme and isPathWithinRoot normalize file:// URLs and Windows drive casing', () => {
+  assert.equal(stripFileUrlScheme('file:///E:/GitRepositories/app/report.html'), 'E:/GitRepositories/app/report.html');
+  assert.equal(stripFileUrlScheme('file://localhost/E:/GitRepositories/app/my%20chart.png'), 'E:/GitRepositories/app/my chart.png');
+  assert.equal(stripFileUrlScheme('file:///Users/me/app/index.html'), '/Users/me/app/index.html');
+  assert.equal(stripFileUrlScheme('relative/path.md'), 'relative/path.md');
+
+  assert.equal(isPathWithinRoot('e:\\Projects\\app\\index.html', 'E:\\Projects\\app', { strict: true }), true);
+  assert.equal(isPathWithinRoot('E:\\Projects\\app-other\\index.html', 'E:\\Projects\\app', { strict: true }), false);
+  assert.equal(isPathWithinRoot('E:\\Projects\\app', 'E:\\Projects\\app', { strict: true }), false);
+  assert.equal(isPathWithinRoot('E:\\Projects\\app', 'E:\\Projects\\app', { strict: false }), true);
+});
+
+test('openPreviewFile serves directory index.html with UTF-8 charset and redirects without trailing slash', async () => {
+  const projectRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-preview-'));
+  const reportDir = path.join(projectRoot, 'report');
+
+  try {
+    await fsPromises.mkdir(reportDir, { recursive: true });
+    await fsPromises.writeFile(path.join(reportDir, 'index.html'), '<!doctype html><p>你好</p>', 'utf8');
+
+    const service = createRealFileSystemService(projectRoot);
+    const redirectResult = await service.openPreviewFile('project-1', 'report', { trailingSlash: false });
+    assert.deepEqual(redirectResult, { kind: 'redirect-directory' });
+
+    const fileResult = await service.openPreviewFile('project-1', 'report', { trailingSlash: true });
+    assert.equal(fileResult.kind, 'file');
+    assert.equal(fileResult.contentType, 'text/plain; charset=utf-8');
+    fileResult.stream.destroy();
+  } finally {
+    await fsPromises.rm(projectRoot, { recursive: true, force: true });
   }
 });

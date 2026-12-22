@@ -95,3 +95,17 @@ test('the image is revoked when the markdown unmounts', async () => {
 
   await waitFor(() => assert.equal(revokeObjectURL.mock.calls[0]?.[0], OBJECT_URL));
 });
+
+test.each([
+  ['file:///E:/GitRepositories/app/out/chart.png', 'E:/GitRepositories/app/out/chart.png'],
+  ['file:///Users/me/app/out/my%20chart.png', '/Users/me/app/out/my chart.png'],
+  ['E:/GitRepositories/app/out/chart.png', 'E:/GitRepositories/app/out/chart.png'],
+])('normalizes Codex-style local image src %s before fetching blob', async (src, expectedPath) => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) });
+
+  const { findByRole } = renderInProject(`![chart](<${src}>)`);
+
+  const img = (await findByRole('img')) as HTMLImageElement;
+  assert.equal(img.getAttribute('src'), OBJECT_URL);
+  assert.equal(readFileBlob.mock.calls[0]?.[1], expectedPath);
+});

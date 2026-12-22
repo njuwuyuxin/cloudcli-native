@@ -77,3 +77,30 @@ test('external URLs keep their browser navigation and encoding', () => {
   assert.equal(openFileInEditor.mock.calls.length, 0);
   assert.equal(openDirectory.mock.calls.length, 0);
 });
+
+test.each([
+  ['file:///E:/GitRepositories/app/report.html', 'E:/GitRepositories/app/report.html', null],
+  ['file:///E%3A/GitRepositories/app/report.html', 'E:/GitRepositories/app/report.html', null],
+  ['file://localhost/E:/proj/my%20doc.pdf', 'E:/proj/my doc.pdf', null],
+  ['file:///Users/me/proj/index.html', '/Users/me/proj/index.html', null],
+  ['file:///Users/me/proj/src/app.ts#L42-L55', '/Users/me/proj/src/app.ts', 42],
+  ['file:///E:/proj/out/index.html?v=1#top', 'E:/proj/out/index.html', null],
+  ['E:/GitRepositories/app/chart.png', 'E:/GitRepositories/app/chart.png', null],
+  ['E:\\GitRepositories\\app\\chart.png', 'E:\\GitRepositories\\app\\chart.png', null],
+  ['src/app.ts#L18', 'src/app.ts', 18],
+  ['README.md:12', 'README.md', 12],
+])('opens Codex-style local href %s cleanly without react-markdown stripping it', (href, expected, line) => {
+  const { getByRole } = render(<Markdown>{`[Open](<${href}>)`}</Markdown>);
+  fireEvent.click(getByRole('link'));
+  assert.deepEqual(openFileInEditor.mock.calls, [[expected, line]]);
+  assert.equal(openDirectory.mock.calls.length, 0);
+});
+
+test('dangerous javascript: URLs remain blocked', () => {
+  const { getByText } = render(<Markdown>{'[Click](javascript:alert(1))'}</Markdown>);
+  const link = getByText('Click').closest('a');
+  assert.ok(link);
+  assert.equal(link.getAttribute('href') ?? '', '');
+  fireEvent.click(link);
+  assert.equal(openFileInEditor.mock.calls.length, 0);
+});

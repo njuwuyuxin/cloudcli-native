@@ -190,6 +190,50 @@ export const sessionMessagesUrl = (
 const fileContentPath = (projectId: string, filePath: string) =>
   `/api/file-tree/projects/${projectId}/files/content${query({ path: filePath })}`;
 
+const encodePreviewPathSegments = (rawPath: string): string => {
+  const normalized = rawPath.replace(/\\/g, '/').trim();
+  const encodeRelativeSegments = (segmentPath: string) =>
+    segmentPath
+      .split('/')
+      .filter((segment) => segment.length > 0)
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+
+  const windowsDriveMatch = normalized.match(/^([A-Za-z]:)(?:\/(.*))?$/);
+  if (windowsDriveMatch) {
+    const encodedTail = encodeRelativeSegments(windowsDriveMatch[2] ?? '');
+    return encodedTail ? `__abs__/${windowsDriveMatch[1]}/${encodedTail}` : `__abs__/${windowsDriveMatch[1]}`;
+  }
+
+  if (normalized.startsWith('/')) {
+    return `__abs__/${encodeRelativeSegments(normalized.slice(1))}`;
+  }
+
+  const trimmedRelative = normalized.replace(/^\.\//, '');
+  return encodeRelativeSegments(trimmedRelative);
+};
+
+const filePreviewPath = (projectId: string, filePath: string): string => {
+  const encodedPath = encodePreviewPathSegments(filePath);
+  const base = `/api/file-tree/projects/${encodeURIComponent(projectId)}/preview/${encodedPath}`;
+  const token = !IS_PLATFORM ? getStoredAuthToken() : null;
+  return token ? `${base}${query({ token })}` : base;
+};
+
+const filePreviewDirectoryPath = (projectId: string, filePath: string): string => {
+  const normalized = filePath.replace(/\\/g, '/').trim();
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash === -1) {
+    return `/api/file-tree/projects/${encodeURIComponent(projectId)}/preview/`;
+  }
+  const dirPart = normalized.slice(0, lastSlash);
+  if (!dirPart) {
+    return `/api/file-tree/projects/${encodeURIComponent(projectId)}/preview/__abs__/`;
+  }
+  const encodedDir = encodePreviewPathSegments(dirPart);
+  return `/api/file-tree/projects/${encodeURIComponent(projectId)}/preview/${encodedDir}/`;
+};
+
 const pluginAssetPath = (pluginName: string, assetFile: string) =>
   `/api/plugins/${encodeURIComponent(pluginName)}/assets/${encodeURIComponent(assetFile)}`;
 
@@ -316,6 +360,12 @@ export const api = {
   // media call sites fetch a blob through here instead of using a bare `src`.
   readFileBlob: (projectId: string, filePath: string, options: ApiRequestOptions = {}) =>
     get(fileContentPath(projectId, filePath), options),
+  // Path-based static preview URL for interactive HTML pages and multi-file
+  // documents whose relative CSS/JS/JSON/image assets must resolve by URL path.
+  filePreviewUrl: (projectId: string, filePath: string) =>
+    filePreviewPath(projectId, filePath),
+  filePreviewBaseUrl: (projectId: string, filePath: string) =>
+    filePreviewDirectoryPath(projectId, filePath),
   saveFile: (projectId: string, filePath: string, content: string) =>
     put(`/api/file-tree/projects/${projectId}/file`, { filePath, content }),
   getFiles: (projectId: string, options: ApiRequestOptions = {}) =>

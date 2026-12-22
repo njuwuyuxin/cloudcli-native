@@ -325,7 +325,77 @@ const READ_ONLY_ROOTS = [...new Set([
   '/tmp',
   os.tmpdir(),
   path.join(os.homedir(), '.claude', 'projects'),
+  path.join(os.homedir(), '.codex'),
 ])];
+
+function readConfiguredPreviewRoots(): string[] {
+  const configured = process.env.CLOUDCLI_PREVIEW_ROOTS || process.env.ALLOWED_PREVIEW_ROOTS || '';
+  if (!configured.trim()) {
+    return [];
+  }
+  return configured
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Strips a leading `file:` URL scheme (including `file:///`, `file://localhost/`,
+ * and Windows `file:///C:/...` leading slashes) so local file links emitted by
+ * agents resolve as filesystem paths. Non-`file:` inputs are returned unchanged.
+ */
+export function stripFileUrlScheme(inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (!/^file:/i.test(trimmed)) {
+    return inputPath;
+  }
+
+  let remainder = trimmed.replace(/^file:/i, '');
+  if (remainder.startsWith('//')) {
+    remainder = remainder.slice(2);
+    if (/^localhost(?:[\\/]|$)/i.test(remainder)) {
+      remainder = remainder.slice('localhost'.length);
+    } else if (!remainder.startsWith('/') && !/^[A-Za-z](?:%3A|:)(?:[\\/]|$)/i.test(remainder)) {
+      // UNC share path (`file://server/share/file`) keeps its leading `//`.
+      remainder = `//${remainder}`;
+    }
+  }
+
+  try {
+    remainder = decodeURI(remainder);
+  } catch {
+    // Keep raw bytes when percent-encoding is malformed.
+  }
+
+  // Normalize `/C:/...` or `/C%3A/...` to `C:/...` on Windows-style drive URLs.
+  remainder = remainder.replace(/^\/([A-Za-z])(?:%3A|:)([\\/]|$)/i, '$1:$2');
+  remainder = remainder.replace(/^([A-Za-z])%3A([\\/]|$)/i, '$1:$2');
+  return remainder;
+}
+
+/**
+ * Returns whether `candidatePath` is inside `rootPath` (or equal to it when
+ * `strict` is false). Compares case-insensitively on Windows / Windows drive
+ * paths and handles filesystem roots whose resolved path already ends with a
+ * path separator (e.g. `E:\` or `/`).
+ */
+export function isPathWithinRoot(
+  candidatePath: string,
+  rootPath: string,
+  options?: { strict?: boolean },
+): boolean {
+  const caseInsensitive = process.platform === 'win32'
+    || (/^[A-Za-z]:[\\/]/.test(candidatePath) && /^[A-Za-z]:[\\/]/.test(rootPath));
+  const candidate = caseInsensitive ? candidatePath.toLowerCase() : candidatePath;
+  const root = caseInsensitive ? rootPath.toLowerCase() : rootPath;
+
+  if (candidate === root) {
+    return !options?.strict;
+  }
+
+  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return candidate.startsWith(rootWithSep);
+}
 
 /**
  * Resolves `targetPath` when it lives under one of `roots`, or `null` when it
@@ -337,7 +407,7 @@ const READ_ONLY_ROOTS = [...new Set([
  * skipped and the roots after it are still checked.
  */
 export async function resolvePathUnderRoots(targetPath: string, roots: string[]): Promise<string | null> {
-  const normalizedTarget = normalizeProjectPath(targetPath);
+  const normalizedTarget = normalizeProjectPath(stripFileUrlScheme(targetPath));
   if (!normalizedTarget || !path.isAbsolute(normalizedTarget)) {
     return null;
   }
@@ -358,7 +428,7 @@ export async function resolvePathUnderRoots(targetPath: string, roots: string[])
       continue;
     }
 
-    if (resolvedPath === resolvedRoot || resolvedPath.startsWith(`${resolvedRoot}${path.sep}`)) {
+    if (isPathWithinRoot(resolvedPath, resolvedRoot)) {
       return resolvedPath;
     }
   }
@@ -371,7 +441,11 @@ export async function resolvePathUnderRoots(targetPath: string, roots: string[])
  * or `null` when it does not.
  */
 export function resolveReadOnlyRootPath(targetPath: string): Promise<string | null> {
-  return resolvePathUnderRoots(targetPath, READ_ONLY_ROOTS);
+  const configuredRoots = readConfiguredPreviewRoots();
+  const roots = configuredRoots.length > 0
+    ? [...new Set([...READ_ONLY_ROOTS, ...configuredRoots])]
+    : READ_ONLY_ROOTS;
+  return resolvePathUnderRoots(targetPath, roots);
 }
 
 function stripWindowsLongPathPrefix(inputPath: string): string {

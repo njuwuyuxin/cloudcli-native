@@ -12,8 +12,10 @@ import type {
 import {
   AppError,
   FORBIDDEN_WORKSPACE_PATHS,
+  isPathWithinRoot,
   normalizeProjectPath,
   resolvePathUnderRoots,
+  stripFileUrlScheme,
 } from '@/shared/utils.js';
 
 const HARD_EXCLUDED_DIRECTORY_NAMES = new Set([
@@ -94,16 +96,26 @@ function validateFilename(name: string): void {
 }
 
 function resolvePathInsideProject(projectRoot: string, targetPath: string): string {
-  const resolvedPath = path.isAbsolute(targetPath)
-    ? path.resolve(targetPath)
-    : path.resolve(projectRoot, targetPath);
-  const normalizedProjectRoot = path.resolve(projectRoot) + path.sep;
+  const normalizedTarget = stripFileUrlScheme(targetPath);
+  const resolvedPath = path.isAbsolute(normalizedTarget)
+    ? path.resolve(normalizedTarget)
+    : path.resolve(projectRoot, normalizedTarget);
+  const normalizedProjectRoot = path.resolve(projectRoot);
 
-  if (!resolvedPath.startsWith(normalizedProjectRoot)) {
+  if (!isPathWithinRoot(resolvedPath, normalizedProjectRoot, { strict: true })) {
     throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
   }
 
   return resolvedPath;
+}
+
+const UTF8_TEXT_MIME_PATTERN = /^(?:text\/|application\/(?:javascript|ecmascript|json|xml|xhtml\+xml)|image\/svg\+xml)/i;
+
+function formatPreviewContentType(mimeType: string): string {
+  if (!mimeType || /;\s*charset=/i.test(mimeType)) {
+    return mimeType || 'application/octet-stream';
+  }
+  return UTF8_TEXT_MIME_PATTERN.test(mimeType) ? `${mimeType}; charset=utf-8` : mimeType;
 }
 
 function expandWorkspacePath(workspaceRoot: string, inputPath: string): string {
@@ -356,19 +368,20 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
    * the project can be changed.
    */
   async function resolveReadablePath(projectRoot: string, targetPath: string): Promise<string> {
-    if (path.isAbsolute(targetPath)) {
-      const readOnlyPath = await dependencies.workspace.resolveReadOnlyRootPath(targetPath);
+    const normalizedTarget = stripFileUrlScheme(targetPath);
+    if (path.isAbsolute(normalizedTarget)) {
+      const readOnlyPath = await dependencies.workspace.resolveReadOnlyRootPath(normalizedTarget);
       if (readOnlyPath) {
         return readOnlyPath;
       }
 
-      const workspacePath = await resolvePathUnderRoots(targetPath, [dependencies.workspace.rootPath]);
+      const workspacePath = await resolvePathUnderRoots(normalizedTarget, [dependencies.workspace.rootPath]);
       if (workspacePath) {
         return workspacePath;
       }
     }
 
-    return resolvePathInsideProject(projectRoot, targetPath);
+    return resolvePathInsideProject(projectRoot, normalizedTarget);
   }
 
   async function cleanupTemporaryFiles(files: FileTreeUploadedFile[]): Promise<void> {
@@ -489,6 +502,48 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       return {
         contentType: dependencies.resolveMimeType(resolvedPath),
         stream: fileSystem.createReadStream(resolvedPath),
+      };
+    },
+
+    async openPreviewFile(projectId, filePath, options) {
+      const projectRoot = await resolveProjectRoot(projectId);
+      const resolvedPath = await resolveReadablePath(projectRoot, filePath);
+      let stats;
+      try {
+        stats = await fileSystem.stat(resolvedPath);
+      } catch {
+        throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+      }
+
+      let finalPath = resolvedPath;
+      if (stats.isDirectory()) {
+        const indexCandidates = ['index.html', 'index.htm'];
+        let indexPath: string | null = null;
+        for (const candidate of indexCandidates) {
+          const candidatePath = path.join(resolvedPath, candidate);
+          try {
+            const candidateStats = await fileSystem.stat(candidatePath);
+            if (!candidateStats.isDirectory()) {
+              indexPath = candidatePath;
+              break;
+            }
+          } catch {
+            // Try the next index filename.
+          }
+        }
+        if (!indexPath) {
+          throw createFileTreeError('Path is a directory, not a file', 400, 'EISDIR');
+        }
+        if (!options?.trailingSlash) {
+          return { kind: 'redirect-directory' };
+        }
+        finalPath = indexPath;
+      }
+
+      return {
+        kind: 'file',
+        contentType: formatPreviewContentType(dependencies.resolveMimeType(finalPath)),
+        stream: fileSystem.createReadStream(finalPath),
       };
     },
 

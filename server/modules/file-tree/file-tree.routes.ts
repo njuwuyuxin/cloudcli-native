@@ -143,6 +143,69 @@ export function createFileTreeRouter(
     });
   }, logger));
 
+  // Path-based static preview route so interactive HTML pages and documents can
+  // resolve relative assets (`./app.js`, `./style.css`, `./data.json`, images).
+  // Relative project paths live directly under `/preview/<relPath>`; readable
+  // absolute paths (e.g. temp/workspace/project abs paths) use `/preview/__abs__/<absPath>`.
+  router.get('/projects/:projectId/preview/*', createRouteHandler(async (request, response) => {
+    const rawTail = typeof request.params[0] === 'string' ? request.params[0] : '';
+    if (!rawTail.trim()) {
+      throw new AppError('Invalid file path', {
+        code: 'INVALID_FILE_TREE_REQUEST',
+        statusCode: 400,
+      });
+    }
+
+    // Once authenticateToken mints the HttpOnly preview cookie from `?token=`,
+    // strip the JWT from the URL so it stays out of browser history and referrer headers.
+    if (request.method === 'GET' && request.query.token && response.getHeader('Set-Cookie')) {
+      const cleanUrl = new URL(request.originalUrl, 'http://cloudcli.local');
+      cleanUrl.searchParams.delete('token');
+      response.redirect(302, `${cleanUrl.pathname}${cleanUrl.search}`);
+      return;
+    }
+
+    const hasTrailingSlash = rawTail.endsWith('/');
+    const trimmedTail = rawTail.replace(/\/+$/, '');
+    let targetPath: string;
+    if (trimmedTail.startsWith('__abs__/')) {
+      const absoluteRemainder = trimmedTail.slice('__abs__/'.length);
+      if (!absoluteRemainder) {
+        throw new AppError('Invalid file path', {
+          code: 'INVALID_FILE_TREE_REQUEST',
+          statusCode: 400,
+        });
+      }
+      targetPath = /^[A-Za-z]:(?:\/|$)/.test(absoluteRemainder)
+        ? absoluteRemainder
+        : `/${absoluteRemainder}`;
+    } else {
+      targetPath = trimmedTail;
+    }
+
+    const preview = await services.openPreviewFile(readProjectId(request), targetPath, {
+      trailingSlash: hasTrailingSlash,
+    });
+
+    if (preview.kind === 'redirect-directory') {
+      const redirectUrl = new URL(request.originalUrl, 'http://cloudcli.local');
+      redirectUrl.pathname = `${redirectUrl.pathname}/`;
+      response.redirect(302, `${redirectUrl.pathname}${redirectUrl.search}`);
+      return;
+    }
+
+    response.setHeader('Content-Type', preview.contentType);
+    response.setHeader('Cache-Control', 'no-cache');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    preview.stream.pipe(response);
+    preview.stream.on('error', (error) => {
+      logger.error('Error streaming File Tree preview', error);
+      if (!response.headersSent) {
+        response.status(500).json({ error: 'Error reading file' });
+      }
+    });
+  }, logger));
+
   router.put('/projects/:projectId/file', createRouteHandler(async (request, response) => {
     const body = readBody(request);
     const filePath = readRequiredString(body.filePath, 'filePath', 'Invalid file path');

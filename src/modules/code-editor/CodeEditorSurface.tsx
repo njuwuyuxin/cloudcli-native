@@ -13,6 +13,14 @@ type CodeEditorSurfaceProps = {
   onChange: (value: string) => void;
   markdownPreview: boolean;
   isMarkdownFile: boolean;
+  htmlPreview?: boolean;
+  isHtmlPreviewFile?: boolean;
+  htmlPreviewUrl?: string | null;
+  htmlPreviewBaseUrl?: string | null;
+  hasUnsavedChanges?: boolean;
+  projectId?: string;
+  filePath?: string;
+  fileName?: string;
   isDarkMode: boolean;
   fontSize: number;
   showLineNumbers: boolean;
@@ -21,12 +29,32 @@ type CodeEditorSurfaceProps = {
   gotoTarget?: CodeEditorGotoTarget | null;
 };
 
-/** Rendered by CodeEditor inside the code-editor module to show either the CodeMirror editing surface or the markdown preview. */
+const injectBaseHref = (html: string, baseUrl: string): string => {
+  if (/<base\s/i.test(html)) {
+    return html;
+  }
+  const escapedHref = baseUrl.replace(/"/g, '&quot;');
+  const baseTag = `<base href="${escapedHref}">`;
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (match) => `${match}${baseTag}`);
+  }
+  return `${baseTag}${html}`;
+};
+
+/** Rendered by CodeEditor inside the code-editor module to show either the CodeMirror editing surface or the markdown/HTML preview. */
 export default function CodeEditorSurface({
   content,
   onChange,
   markdownPreview,
   isMarkdownFile,
+  htmlPreview = false,
+  isHtmlPreviewFile = false,
+  htmlPreviewUrl = null,
+  htmlPreviewBaseUrl = null,
+  hasUnsavedChanges = false,
+  projectId,
+  filePath,
+  fileName,
   isDarkMode,
   fontSize,
   showLineNumbers,
@@ -57,11 +85,33 @@ export default function CodeEditorSurface({
     });
   }, [view, gotoTarget, content]);
 
+  if (htmlPreview && isHtmlPreviewFile) {
+    if (htmlPreviewUrl && !hasUnsavedChanges) {
+      return (
+        <iframe
+          src={htmlPreviewUrl}
+          title={fileName ?? 'HTML preview'}
+          className="h-full w-full border-0 bg-white"
+        />
+      );
+    }
+
+    const srcDoc = htmlPreviewBaseUrl ? injectBaseHref(content, htmlPreviewBaseUrl) : content;
+    return (
+      <iframe
+        srcDoc={srcDoc}
+        title={fileName ?? 'HTML preview'}
+        sandbox="allow-forms allow-modals allow-popups allow-scripts allow-same-origin"
+        className="h-full w-full border-0 bg-white"
+      />
+    );
+  }
+
   if (markdownPreview && isMarkdownFile) {
     return (
       <div className="h-full overflow-y-auto bg-white dark:bg-gray-900">
         <div className="prose prose-sm mx-auto max-w-4xl px-8 py-6 dark:prose-invert prose-headings:font-semibold prose-a:text-blue-600 prose-code:text-sm prose-pre:bg-gray-900 prose-img:rounded-lg dark:prose-a:text-blue-400">
-          <MarkdownPreview content={content} />
+          <MarkdownPreview content={content} projectId={projectId} baseFilePath={filePath} />
         </div>
       </div>
     );

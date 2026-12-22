@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { usePaletteOps } from '@/modules/command-palette';
+import { api } from '@/shared/api';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { useCodeEditorDocument } from '@/modules/code-editor/hooks/useCodeEditorDocument';
 import { useCodeEditorSettings } from '@/modules/code-editor/hooks/useCodeEditorSettings';
@@ -128,7 +129,31 @@ export default function CodeEditor({
     return extension === 'html' || extension === 'htm';
   }, [file.name]);
 
+  const fileKey = `${file.projectId ?? ''}:${file.path}:${file.line ?? ''}:${Boolean(file.diffInfo)}`;
+  const defaultHtmlPreview = isHtmlPreviewFile && !file.diffInfo && !file.line;
+  const [htmlPreviewOverride, setHtmlPreviewOverride] = useState<{ key: string; value: boolean } | null>(null);
+  const htmlPreview = isHtmlPreviewFile
+    ? (htmlPreviewOverride?.key === fileKey ? htmlPreviewOverride.value : defaultHtmlPreview)
+    : false;
+
+  const htmlPreviewUrl = useMemo(
+    () => (isHtmlPreviewFile && fileProjectId ? api.filePreviewUrl(fileProjectId, file.path) : null),
+    [file.path, fileProjectId, isHtmlPreviewFile],
+  );
+
+  const htmlPreviewBaseUrl = useMemo(
+    () => (isHtmlPreviewFile && fileProjectId ? api.filePreviewBaseUrl(fileProjectId, file.path) : null),
+    [file.path, fileProjectId, isHtmlPreviewFile],
+  );
+
   const openHtmlPreview = useCallback(() => {
+    // Saved files open via the path-based preview endpoint so relative assets
+    // (`./app.js`, `./style.css`, `./data.json`, images) resolve natively.
+    if (htmlPreviewUrl && !hasUnsavedChanges) {
+      window.open(htmlPreviewUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
     const previewWindow = window.open('', '_blank');
     if (!previewWindow) return;
 
@@ -144,7 +169,7 @@ export default function CodeEditor({
     iframe.srcdoc = content;
 
     previewWindow.document.body.appendChild(iframe);
-  }, [content, file.name]);
+  }, [content, file.name, hasUnsavedChanges, htmlPreviewUrl]);
 
   const minimapExtension = useMemo(
     () => (
@@ -307,10 +332,12 @@ export default function CodeEditor({
             isMarkdownFile={isMarkdownFile}
             isHtmlPreviewFile={isHtmlPreviewFile}
             markdownPreview={markdownPreview}
+            htmlPreview={htmlPreview}
             saving={saving}
             saveSuccess={saveSuccess}
             hasUnsavedChanges={hasUnsavedChanges}
             onToggleMarkdownPreview={() => setMarkdownPreview((previous) => !previous)}
+            onToggleHtmlPreview={() => setHtmlPreviewOverride({ key: fileKey, value: !htmlPreview })}
             onOpenHtmlPreview={openHtmlPreview}
             onOpenSettings={() => paletteOps.openSettings('appearance')}
             onDownload={handleDownload}
@@ -323,6 +350,8 @@ export default function CodeEditor({
               pathCopied: t('actions.pathCopied', 'File path copied'),
               editMarkdown: t('actions.editMarkdown'),
               previewMarkdown: t('actions.previewMarkdown'),
+              editHtml: t('actions.editHtml', 'View HTML source'),
+              toggleHtmlPreview: t('actions.toggleHtmlPreview', 'Preview HTML'),
               previewHtml: t('actions.previewHtml', 'Open HTML preview in new tab'),
               settings: t('toolbar.settings'),
               download: t('actions.download'),
@@ -348,6 +377,14 @@ export default function CodeEditor({
               onChange={setContent}
               markdownPreview={markdownPreview}
               isMarkdownFile={isMarkdownFile}
+              htmlPreview={htmlPreview}
+              isHtmlPreviewFile={isHtmlPreviewFile}
+              htmlPreviewUrl={htmlPreviewUrl}
+              htmlPreviewBaseUrl={htmlPreviewBaseUrl}
+              hasUnsavedChanges={hasUnsavedChanges}
+              projectId={fileProjectId}
+              filePath={file.path}
+              fileName={file.name}
               isDarkMode={isDarkMode}
               fontSize={fontSize}
               showLineNumbers={showLineNumbers}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import express, { type RequestHandler } from 'express';
@@ -18,6 +19,7 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
     createWorkspaceFolder: unexpectedOperation,
     readTextFile: unexpectedOperation,
     openFile: unexpectedOperation,
+    openPreviewFile: unexpectedOperation,
     saveTextFile: unexpectedOperation,
     listProjectFiles: unexpectedOperation,
     createEntry: unexpectedOperation,
@@ -163,4 +165,113 @@ test('upload limits route reports the limits the upload route enforces', async (
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { maximumFileSizeMegabytes: 200, maximumFileCount: 20 });
   });
+});
+
+test('preview route streams project-relative files with no-cache and nosniff headers', async () => {
+  const inputs: Parameters<FileTreeServices['openPreviewFile']>[] = [];
+  const services = createFakeServices({
+    openPreviewFile: async (...input) => {
+      inputs.push(input);
+      return {
+        kind: 'file',
+        contentType: 'text/html; charset=utf-8',
+        stream: Readable.from(['<h1>Interactive Report</h1>']),
+      };
+    },
+  });
+
+  await withFileTreeServer(services, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/file-tree/projects/project-1/preview/reports/index.html`);
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'no-cache');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(await response.text(), '<h1>Interactive Report</h1>');
+  });
+
+  assert.deepEqual(inputs, [['project-1', 'reports/index.html', { trailingSlash: false }]]);
+});
+
+test('preview route decodes absolute Windows and POSIX paths under __abs__', async () => {
+  const inputs: Parameters<FileTreeServices['openPreviewFile']>[] = [];
+  const services = createFakeServices({
+    openPreviewFile: async (...input) => {
+      inputs.push(input);
+      return {
+        kind: 'file',
+        contentType: 'text/html; charset=utf-8',
+        stream: Readable.from(['ok']),
+      };
+    },
+  });
+
+  await withFileTreeServer(services, async (baseUrl) => {
+    const windowsResponse = await fetch(
+      `${baseUrl}/api/file-tree/projects/project-1/preview/__abs__/E:/Reports/my%20app/index.html`,
+    );
+    assert.equal(windowsResponse.status, 200);
+
+    const posixResponse = await fetch(
+      `${baseUrl}/api/file-tree/projects/project-1/preview/__abs__/tmp/codex/index.html`,
+    );
+    assert.equal(posixResponse.status, 200);
+  });
+
+  assert.deepEqual(inputs, [
+    ['project-1', 'E:/Reports/my app/index.html', { trailingSlash: false }],
+    ['project-1', '/tmp/codex/index.html', { trailingSlash: false }],
+  ]);
+});
+
+test('preview route redirects directories missing a trailing slash so relative assets resolve', async () => {
+  const services = createFakeServices({
+    openPreviewFile: async () => ({ kind: 'redirect-directory' }),
+  });
+
+  await withFileTreeServer(services, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/file-tree/projects/project-1/preview/reports/demo`, {
+      redirect: 'manual',
+    });
+
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), '/api/file-tree/projects/project-1/preview/reports/demo/');
+  });
+});
+
+test('preview route strips ?token= via 302 once auth middleware sets a preview cookie', async () => {
+  const app = express();
+  app.use('/api/file-tree', (request, response, next) => {
+    if (request.query.token) {
+      response.setHeader('Set-Cookie', 'cloudcli_preview_token=scoped; Path=/api/file-tree/projects; HttpOnly; SameSite=Lax');
+    }
+    next();
+  }, createFileTreeRouter(
+    createFakeServices(),
+    passUploadRequest,
+    { maximumFileSizeMegabytes: 200, maximumFileCount: 20 },
+    { error: () => undefined },
+  ));
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address() as AddressInfo;
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/file-tree/projects/project-1/preview/reports/index.html?token=secret-jwt&view=chart`,
+      { redirect: 'manual' },
+    );
+
+    assert.equal(response.status, 302);
+    assert.equal(
+      response.headers.get('location'),
+      '/api/file-tree/projects/project-1/preview/reports/index.html?view=chart',
+    );
+    assert.match(response.headers.get('set-cookie') ?? '', /cloudcli_preview_token=scoped/);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
 });

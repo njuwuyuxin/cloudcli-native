@@ -1742,6 +1742,10 @@ export type FileTreeServiceDependencies = {
   logger: FileTreeLogger;
 };
 
+export type FileTreePreviewResult =
+  | { kind: 'file'; contentType: string; stream: Readable }
+  | { kind: 'redirect-directory' };
+
 /**
  * Complete File Tree application-service surface consumed by HTTP routes.
  *
@@ -1757,6 +1761,11 @@ export type FileTreeServices = {
   createWorkspaceFolder(folderPath: string): Promise<{ success: true; path: string }>;
   readTextFile(projectId: string, filePath: string): Promise<{ content: string; path: string }>;
   openFile(projectId: string, filePath: string): Promise<{ contentType: string; stream: Readable }>;
+  openPreviewFile(
+    projectId: string,
+    filePath: string,
+    options?: { trailingSlash?: boolean },
+  ): Promise<FileTreePreviewResult>;
   saveTextFile(projectId: string, filePath: string, content: string): Promise<{
     success: true;
     path: string;

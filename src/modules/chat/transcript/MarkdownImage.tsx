@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ImageOff } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { toWorkspaceImagePath } from '@/shared/localFileLinks';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { ImageLightbox } from '@/modules/chat/transcript/ChatMessageImages';
 
@@ -16,25 +17,6 @@ type MarkdownImageProps = {
 // Sources the browser can load on its own. Anything else is a workspace file
 // reference and has to go through the authenticated project files route.
 const isBrowserLoadableSrc = (src: string): boolean => /^(https?:|data:|blob:)/i.test(src);
-
-// Turn the markdown src into the path the file-tree route expects. Relative
-// paths are resolved against the project root server-side; absolute paths are
-// accepted as long as they stay inside it.
-const toWorkspacePath = (src: string): string => {
-  let workspacePath = src.trim();
-  if (workspacePath.startsWith('file://')) {
-    workspacePath = workspacePath.slice('file://'.length);
-  }
-  if (workspacePath.startsWith('./')) {
-    workspacePath = workspacePath.slice(2);
-  }
-  try {
-    workspacePath = decodeURI(workspacePath);
-  } catch {
-    // Keep the raw value when it is not valid percent-encoding.
-  }
-  return workspacePath;
-};
 
 type LoadedImage = { key: string; url: string | null; failed: boolean };
 
@@ -60,7 +42,7 @@ function useMarkdownImageSrc(src: string, projectId: string | null): { src: stri
 
     const load = async () => {
       try {
-        const response = await api.readFileBlob(projectId, toWorkspacePath(src), { signal: controller.signal });
+        const response = await api.readFileBlob(projectId, toWorkspaceImagePath(src), { signal: controller.signal });
         if (!response.ok) {
           setLoaded({ key, url: null, failed: true });
           return;
